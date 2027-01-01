@@ -12,29 +12,35 @@
   h1 { font-size:2.4rem; margin:0 0 12px; }
   p { margin:0; overflow-wrap:anywhere; }
   nav { display:grid; gap:10px; padding:16px; }
-  button { font:inherit; font-weight:600; padding:16px; border:2px solid #fff; border-radius:8px; background:transparent; color:#fff; }
-  button:first-child { background:#fff; color:#16324f; }
+  input, button { box-sizing:border-box; width:100%; font:inherit; padding:14px; border:2px solid #fff; border-radius:8px; }
+  input { text-align:center; }
+  button { font-weight:600; background:transparent; color:#fff; }
+  button.activo { background:#fff; color:#16324f; }
 </style>
 </head>
 <body>
 <main aria-live="assertive">
   <h1 id="titulo">Validador</h1>
-  <p id="detalle">Pulsa «Validar entradas» para empezar.</p>
+  <p id="detalle">Elige una opción.</p>
 </main>
 <nav>
-  <button id="validar">Validar entradas</button>
-  <button id="grabar">Grabar una entrada</button>
-  <button id="reiniciar">Borrar entradas usadas</button>
+  <button id="validar">Validar entrada</button>
+  <button id="saldo">Comprobar saldo</button>
+  <label for="cantidad">Número de entradas a grabar</label>
+  <input id="cantidad" type="number" inputmode="numeric" min="1" max="999" value="1">
+  <button id="grabar">Grabar tarjeta</button>
+  <button id="reiniciar">Borrar usos registrados</button>
 </nav>
 <script>
 const PREFIJO = 'ENTRADA:DEMO:';
 const $ = id => document.getElementById(id);
-let usadas = [];
-try { usadas = JSON.parse(localStorage.getItem('usadas')) || []; } catch (e) {}
-let lector = null, grabando = false, pausaHasta = 0, temporizador;
+let usos = {};
+try { usos = JSON.parse(localStorage.getItem('usos')) || {}; } catch (e) {}
+let lector = null, modo = null, grabando = false, pausaHasta = 0;
+
+const texto = n => n === 1 ? '1 entrada' : n + ' entradas';
 
 function mostrar(titulo, detalle, clase = '') {
-  clearTimeout(temporizador);
   document.body.className = clase;
   $('titulo').textContent = titulo;
   $('detalle').textContent = detalle;
@@ -42,32 +48,30 @@ function mostrar(titulo, detalle, clase = '') {
 function resultado(titulo, detalle, ok) {
   mostrar(titulo, detalle, ok ? 'ok' : 'mal');
   navigator.vibrate?.(ok ? 150 : [200, 100, 200]);
-  temporizador = setTimeout(() => mostrar('Acerca una tarjeta', 'Listo para validar.'), 2500);
+}
+function marcar(nuevo) {
+  modo = nuevo;
+  for (const id of ['validar', 'saldo']) $(id).className = id === modo ? 'activo' : '';
 }
 function guardar() {
-  try { localStorage.setItem('usadas', JSON.stringify(usadas)); } catch (e) {}
+  try { localStorage.setItem('usos', JSON.stringify(usos)); } catch (e) {}
 }
 
-async function iniciarLector() {
-  if (lector) return;
-  const nuevo = new NDEFReader();
-  await nuevo.scan();
-  nuevo.onreadingerror = () => {
-    if (!grabando) resultado('No válida', 'No se ha podido leer la tarjeta.', false);
-  };
-  nuevo.onreading = ({ message }) => {
-    if (grabando || Date.now() < pausaHasta) return;
-    pausaHasta = Date.now() + 1500;
-    const registro = message.records.find(r => r.recordType === 'text');
-    const texto = registro ? new TextDecoder(registro.encoding).decode(registro.data) : '';
-    if (!texto.startsWith(PREFIJO)) return resultado('No válida', 'Esta tarjeta no es una entrada.', false);
-    const numero = texto.slice(PREFIJO.length);
-    if (usadas.includes(numero)) return resultado('Ya usada', 'Entrada ' + numero, false);
-    usadas.push(numero);
-    guardar();
-    resultado('Correcta', 'Entrada ' + numero, true);
-  };
-  lector = nuevo;
+function alLeer({ message }) {
+  if (grabando || !modo || Date.now() < pausaHasta) return;
+  pausaHasta = Date.now() + 2000;
+  const registro = message.records.find(r => r.recordType === 'text');
+  const dato = registro ? new TextDecoder(registro.encoding).decode(registro.data) : '';
+  if (!dato.startsWith(PREFIJO)) return resultado('No válida', 'Esta tarjeta no es una entrada.', false);
+  const [numero, total = '1'] = dato.slice(PREFIJO.length).split(':');
+  const usadas = usos[numero] || 0;
+  const quedan = Math.max(0, Number(total) - usadas);
+
+  if (modo === 'saldo') return resultado('Quedan ' + texto(quedan), 'De un total de ' + total + '.', quedan > 0);
+  if (!quedan) return resultado('Sin entradas', 'Esta tarjeta ya las ha usado todas.', false);
+  usos[numero] = usadas + 1;
+  guardar();
+  resultado('Correcta', 'Quedan ' + texto(quedan - 1) + '.', true);
 }
 
 function comprobarSoporte() {
@@ -76,28 +80,41 @@ function comprobarSoporte() {
   return false;
 }
 
-$('validar').onclick = async () => {
-  if (!comprobarSoporte()) return;
+async function activar(nuevoModo) {
+  if (grabando || !comprobarSoporte()) return;
   try {
-    await iniciarLector();
-    mostrar('Acerca una tarjeta', 'Listo para validar.');
+    if (!lector) {
+      const nuevo = new NDEFReader();
+      await nuevo.scan();
+      nuevo.onreading = alLeer;
+      nuevo.onreadingerror = () => { if (!grabando) resultado('Error de lectura', 'Acerca la tarjeta otra vez.', false); };
+      lector = nuevo;
+    }
+    marcar(nuevoModo);
+    mostrar('Acerca una tarjeta', nuevoModo === 'validar' ? 'Listo para validar.' : 'Consultar no gasta entradas.');
   } catch (e) {
-    mostrar('No se pudo activar el NFC', 'Activa el NFC y da permiso al navegador. (' + e.message + ')', 'mal');
+    mostrar('No se pudo activar el NFC', 'Activa el NFC y da permiso al navegador.', 'mal');
   }
-};
+}
+
+$('validar').onclick = () => activar('validar');
+$('saldo').onclick = () => activar('saldo');
 
 $('grabar').onclick = async () => {
-  if (!comprobarSoporte() || grabando) return;
+  if (grabando || !comprobarSoporte()) return;
+  const cantidad = Number($('cantidad').value);
+  if (!Number.isInteger(cantidad) || cantidad < 1 || cantidad > 999) return mostrar('Número no válido', 'Escribe entre 1 y 999 entradas.', 'mal');
   grabando = true;
-  const numero = String(Date.now()).slice(-6);
-  mostrar('Acerca una tarjeta', 'Se grabará la entrada ' + numero + '.');
+  marcar(null);
+  const numero = String(Date.now());
+  mostrar('Acerca una tarjeta', 'Se grabarán ' + texto(cantidad) + '.');
   const corte = new AbortController();
   const limite = setTimeout(() => corte.abort(), 15000);
   try {
-    await new NDEFReader().write(PREFIJO + numero, { signal: corte.signal });
-    mostrar('Grabada', 'Entrada ' + numero + '. Retira la tarjeta.', 'ok');
+    await new NDEFReader().write(PREFIJO + numero + ':' + cantidad, { signal: corte.signal });
+    mostrar('Grabada', 'Tarjeta con ' + texto(cantidad) + '. Retírala.', 'ok');
   } catch (e) {
-    mostrar('No se ha grabado', 'Inténtalo otra vez sin mover la tarjeta. (' + e.message + ')', 'mal');
+    mostrar('No se ha grabado', 'Inténtalo otra vez sin mover la tarjeta.', 'mal');
   }
   clearTimeout(limite);
   pausaHasta = Date.now() + 3000;
@@ -105,9 +122,9 @@ $('grabar').onclick = async () => {
 };
 
 $('reiniciar').onclick = () => {
-  usadas = [];
+  usos = {};
   guardar();
-  mostrar('Lista borrada', 'Todas las entradas pueden volver a usarse.');
+  mostrar('Usos borrados', 'Cada tarjeta recupera todas sus entradas.');
 };
 </script>
 </body>
