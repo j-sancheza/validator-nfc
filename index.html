@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Validador de entradas NFC</title>
+<style>
+  body { margin:0; min-height:100vh; display:flex; flex-direction:column; background:#16324f; color:#fff; font:18px system-ui,sans-serif; transition:background .15s; }
+  body.ok { background:#0b7a3b; }
+  body.mal { background:#b3261e; }
+  main { flex:1; display:flex; flex-direction:column; justify-content:center; text-align:center; padding:24px; }
+  h1 { font-size:2.4rem; margin:0 0 12px; }
+  p { margin:0; overflow-wrap:anywhere; }
+  nav { display:grid; gap:10px; padding:16px; }
+  button { font:inherit; font-weight:600; padding:16px; border:2px solid #fff; border-radius:8px; background:transparent; color:#fff; }
+  button:first-child { background:#fff; color:#16324f; }
+</style>
+</head>
+<body>
+<main aria-live="assertive">
+  <h1 id="titulo">Validador</h1>
+  <p id="detalle">Pulsa «Validar entradas» para empezar.</p>
+</main>
+<nav>
+  <button id="validar">Validar entradas</button>
+  <button id="grabar">Grabar una entrada</button>
+  <button id="reiniciar">Borrar entradas usadas</button>
+</nav>
+<script>
+const PREFIJO = 'ENTRADA:DEMO:';
+const $ = id => document.getElementById(id);
+let usadas = [];
+try { usadas = JSON.parse(localStorage.getItem('usadas')) || []; } catch (e) {}
+let lector = null, grabando = false, pausaHasta = 0, temporizador;
+
+function mostrar(titulo, detalle, clase = '') {
+  clearTimeout(temporizador);
+  document.body.className = clase;
+  $('titulo').textContent = titulo;
+  $('detalle').textContent = detalle;
+}
+function resultado(titulo, detalle, ok) {
+  mostrar(titulo, detalle, ok ? 'ok' : 'mal');
+  navigator.vibrate?.(ok ? 150 : [200, 100, 200]);
+  temporizador = setTimeout(() => mostrar('Acerca una tarjeta', 'Listo para validar.'), 2500);
+}
+function guardar() {
+  try { localStorage.setItem('usadas', JSON.stringify(usadas)); } catch (e) {}
+}
+
+async function iniciarLector() {
+  if (lector) return;
+  const nuevo = new NDEFReader();
+  await nuevo.scan();
+  nuevo.onreadingerror = () => {
+    if (!grabando) resultado('No válida', 'No se ha podido leer la tarjeta.', false);
+  };
+  nuevo.onreading = ({ message }) => {
+    if (grabando || Date.now() < pausaHasta) return;
+    pausaHasta = Date.now() + 1500;
+    const registro = message.records.find(r => r.recordType === 'text');
+    const texto = registro ? new TextDecoder(registro.encoding).decode(registro.data) : '';
+    if (!texto.startsWith(PREFIJO)) return resultado('No válida', 'Esta tarjeta no es una entrada.', false);
+    const numero = texto.slice(PREFIJO.length);
+    if (usadas.includes(numero)) return resultado('Ya usada', 'Entrada ' + numero, false);
+    usadas.push(numero);
+    guardar();
+    resultado('Correcta', 'Entrada ' + numero, true);
+  };
+  lector = nuevo;
+}
+
+function comprobarSoporte() {
+  if ('NDEFReader' in window) return true;
+  mostrar('NFC no disponible', 'Abre esta página por https en Chrome para Android.', 'mal');
+  return false;
+}
+
+$('validar').onclick = async () => {
+  if (!comprobarSoporte()) return;
+  try {
+    await iniciarLector();
+    mostrar('Acerca una tarjeta', 'Listo para validar.');
+  } catch (e) {
+    mostrar('No se pudo activar el NFC', 'Activa el NFC y da permiso al navegador. (' + e.message + ')', 'mal');
+  }
+};
+
+$('grabar').onclick = async () => {
+  if (!comprobarSoporte() || grabando) return;
+  grabando = true;
+  const numero = String(Date.now()).slice(-6);
+  mostrar('Acerca una tarjeta', 'Se grabará la entrada ' + numero + '.');
+  const corte = new AbortController();
+  const limite = setTimeout(() => corte.abort(), 15000);
+  try {
+    await new NDEFReader().write(PREFIJO + numero, { signal: corte.signal });
+    mostrar('Grabada', 'Entrada ' + numero + '. Retira la tarjeta.', 'ok');
+  } catch (e) {
+    mostrar('No se ha grabado', 'Inténtalo otra vez sin mover la tarjeta. (' + e.message + ')', 'mal');
+  }
+  clearTimeout(limite);
+  pausaHasta = Date.now() + 3000;
+  grabando = false;
+};
+
+$('reiniciar').onclick = () => {
+  usadas = [];
+  guardar();
+  mostrar('Lista borrada', 'Todas las entradas pueden volver a usarse.');
+};
+</script>
+</body>
+</html>
